@@ -84,4 +84,46 @@ def exec_sql(sql, params=(), fetchone=False, fetchall=False, returning_id=False)
 def get_setting(k, d=""):
     r = exec_sql("SELECT value FROM settings WHERE key = ?", (k,), fetchone=True)
     return r["value"] if r else d
+    app = Flask(__name__, static_folder=WEBAPP_DIR, static_url_path="/webapp")
+
+def tg_api(method, payload=None):
+    if not TELEGRAM_TOKEN: return {"ok": False, "error": "TELEGRAM_TOKEN manquant"}
+    try:
+        return requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{method}", json=payload or {}, timeout=15).json()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+def send_tg_message(chat_id, text):
+    if not chat_id: return None
+    return tg_api("sendMessage", {"chat_id": str(chat_id), "text": text, "parse_mode": "HTML"})
+
+def current_user():
+    auth = request.headers.get("Authorization", "")
+    token = auth.replace("Bearer ", "").strip() if auth.startswith("Bearer ") else ""
+    if not token: return None
+    sess = exec_sql("SELECT * FROM sessions WHERE token = ?", (token,), fetchone=True)
+    if not sess: return None
+    return exec_sql("SELECT * FROM users WHERE id = ?", (sess["user_id"],), fetchone=True)
+    @app.route("/")
+def index():
+    for candidate in ("index.html", "webapp.html"):
+        p = os.path.join(WEBAPP_DIR, candidate)
+        if os.path.exists(p):
+            return send_from_directory(WEBAPP_DIR, candidate)
+    return jsonify({"ok": True, "service": APP_NAME})
+
+@app.route("/api/health")
+def health():
+    try:
+        init_db()
+        row = exec_sql("SELECT 1 AS ok", fetchone=True)
+        return jsonify({"ok": True, "db": row["ok"]})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+@app.route("/api/config")
+def api_config():
+    init_db()
+    items = exec_sql("SELECT * FROM catalog_items WHERE active = 1 ORDER BY id ASC", fetchall=True) or []
+    return jsonify({"ok": True, "brand_name": get_setting("brand_name", APP_NAME), "natcash_number": get_setting("natcash_number", NATCASH_NUMBER), "telegram_contact": get_setting("telegram_contact", TELEGRAM_CONTACT), "catalog": items})
     
