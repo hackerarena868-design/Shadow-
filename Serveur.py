@@ -126,4 +126,97 @@ def api_config():
     init_db()
     items = exec_sql("SELECT * FROM catalog_items WHERE active = 1 ORDER BY id ASC", fetchall=True) or []
     return jsonify({"ok": True, "brand_name": get_setting("brand_name", APP_NAME), "natcash_number": get_setting("natcash_number", NATCASH_NUMBER), "telegram_contact": get_setting("telegram_contact", TELEGRAM_CONTACT), "catalog": items})
+    @app.route("/api/auth/google", methods=["POST"])
+def api_auth_google():
+    init_db()
+    data = request.get_json(force=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    name = (data.get("name") or "Client Google").strip()
+    sub = (data.get("sub") or "").strip()
+    if not email and not sub: return jsonify({"ok": False, "error": "Connexion Google incomplète."}), 400
+    user = exec_sql("SELECT * FROM users WHERE email = ?", (email,), fetchone=True) if email else None
+    if not user:
+        uid = exec_sql("INSERT INTO users (username, email, google_sub, created_at) VALUES (?, ?, ?, ?)", (name[:32], email, sub or None, now_haiti_str()), returning_id=True)
+        user = exec_sql("SELECT * FROM users WHERE id = ?", (uid,), fetchone=True)
+    token = secrets.token_hex(24)
+    exec_sql("INSERT INTO sessions (token, user_id, device_fp, last_seen) VALUES (?, ?, ?, ?)", (token, user["id"], "", now_haiti_str()))
+    return jsonify({"ok": True, "token": token, "user": {"id": user["id"], "username": user["username"], "email": user["email"]}})
+
+@app.route("/api/auth/register", methods=["POST"])
+def api_register():
+    init_db()
+    data = request.get_json(force=True) or {}
+    username, email, password = (data.get("username") or "").strip(), (data.get("email") or "").strip().lower(), data.get("password") or ""
+    if len(username) < 2 or "@" not in email or len(password) < 4: return jsonify({"ok": False, "error": "Champs invalides."}), 400
+    if exec_sql("SELECT id FROM users WHERE email = ?", (email,), fetchone=True): return jsonify({"ok": False, "error": "E-mail déjà utilisé."}), 400
+    uid = exec_sql("INSERT INTO users (username, email, password_hash, created_at) VALUES (?, ?, ?, ?)", (username[:32], email, generate_password_hash(password), now_haiti_str()), returning_id=True)
+    token = secrets.token_hex(24)
+    exec_sql("INSERT INTO sessions (token, user_id, device_fp, last_seen) VALUES (?, ?, ?, ?)", (token, uid, "", now_haiti_str()))
+    return jsonify({"ok": True, "token": token, "user": {"id": uid, "username": username[:32], "email": email}})
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_login():
+    init_db()
+    data = request.get_json(force=True) or {}
+    email, password = (data.get("email") or "").strip().lower(), data.get("password") or ""
+    user = exec_sql("SELECT * FROM users WHERE email = ?", (email,), fetchone=True)
+    if not user or not user.get("password_hash") or not check_password_hash(user["password_hash"], password):
+        return jsonify({"ok": False, "error": "Identifiants invalides."}), 401
+    token = secrets.token_hex(24)
+    exec_sql("INSERT INTO sessions (token, user_id, device_fp, last_seen) VALUES (?, ?, ?, ?)", (token, user["id"], "", now_haiti_str()))
+    return jsonify({"ok": True, "token": token, "user": {"id": user["id"], "username": user["username"], "email": user["email"]}})
+    @app.route(f"/webhook/{WEBHOOK_SECRET}", methods=["POST"])
+def telegram_webhook():
+    upd = request.get_json(silent=True) or {}
+    try:
+        init_db()
+        msg = upd.get("message") or {}
+        cid = str((msg.get("chat") or {}).get("id") or "")
+        text = (msg.get("text") or "").strip()
+        if cid and text.startswith("/start"):
+            exec_sql("INSERT INTO users (username, tg_chat_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (f"TG_{cid}", cid, now_haiti_str()))
+            send_tg_message(cid, f"<b>{APP_NAME}</b> actif. Chat ID : <code>{cid}</code>")
+        elif cid and ADMIN_CHAT_ID and cid == ADMIN_CHAT_ID and text == "/status":
+            c = exec_sql("SELECT COUNT(*) AS n FROM users", fetchone=True)["n"]
+            send_tg_message(cid, f"<b>Statut</b> : {c} utilisateurs.")
+    except Exception as exc:
+        print(f"[WEBHOOK ERR] {exc}")
+    return jsonify({"ok": True})
+
+@app.route("/set-webhook")
+def set_webhook():
+    host = request.host_url.rstrip("/").replace("http://", "https://", 1)
+    url = f"{host}/webhook/{WEBHOOK_SECRET}"
+    return jsonify({"ok": True, "webhook_url": url, "telegram": tg_api("setWebhook", {"url": url})})
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    @app.route(f"/webhook/{WEBHOOK_SECRET}", methods=["POST"])
+def telegram_webhook():
+    upd = request.get_json(silent=True) or {}
+    try:
+        init_db()
+        msg = upd.get("message") or {}
+        cid = str((msg.get("chat") or {}).get("id") or "")
+        text = (msg.get("text") or "").strip()
+        if cid and text.startswith("/start"):
+            exec_sql("INSERT INTO users (username, tg_chat_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (f"TG_{cid}", cid, now_haiti_str()))
+            send_tg_message(cid, f"<b>{APP_NAME}</b> actif. Chat ID : <code>{cid}</code>")
+        elif cid and ADMIN_CHAT_ID and cid == ADMIN_CHAT_ID and text == "/status":
+            c = exec_sql("SELECT COUNT(*) AS n FROM users", fetchone=True)["n"]
+            send_tg_message(cid, f"<b>Statut</b> : {c} utilisateurs.")
+    except Exception as exc:
+        print(f"[WEBHOOK ERR] {exc}")
+    return jsonify({"ok": True})
+
+@app.route("/set-webhook")
+def set_webhook():
+    host = request.host_url.rstrip("/").replace("http://", "https://", 1)
+    url = f"{host}/webhook/{WEBHOOK_SECRET}"
+    return jsonify({"ok": True, "webhook_url": url, "telegram": tg_api("setWebhook", {"url": url})})
+
+if __name__ == "__main__":
+    init_db()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
     
